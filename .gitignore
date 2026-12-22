@@ -1,0 +1,5 @@
+build/
+*.so
+*.dylib
+pubspec.lock
+.dart_tool/

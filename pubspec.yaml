@@ -1,0 +1,12 @@
+name: scubazen_dive_computer
+description: SCUBAzen bindings for upstream libdivecomputer.
+publish_to: none
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  crypto: ^3.0.7
+  code_assets: ^1.2.1
+  ffi: ^2.2.0
+  hooks: ^2.2.0
+  native_toolchain_c: ^0.19.3

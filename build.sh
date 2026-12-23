@@ -25,7 +25,7 @@ files=$(sed '/BUILD_SHARED_LIBRARY/,$d' $s/contrib/android/Android.mk |
     grep -o 'src/[a-z0-9_]*\.c' | sed "s|^|$s/|")
 
 # shellcheck disable=SC2086
-${CC:-cc} -shared -fPIC -O3 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+${CC:-cc} -shared -fPIC -O3 -DNDEBUG -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
     -DHAVE_VERSION_SUFFIX=1 -DHAVE_PTHREAD_H=1 -DHAVE_STRERROR_R=1 \
     -DHAVE_CLOCK_GETTIME=1 -DHAVE_LOCALTIME_R=1 -DHAVE_GMTIME_R=1 \
     -DHAVE_TIMEGM=1 -DHAVE_STRUCT_TM_TM_GMTOFF=1 \

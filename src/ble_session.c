@@ -47,7 +47,25 @@ typedef void (*write_callback_t)(int, const unsigned char *, size_t);
 typedef void (*summary_callback_t)(const int *, unsigned int, double, unsigned int,
                                    const unsigned char *, unsigned int,
                                    const unsigned int *, unsigned int,
-                                   double, double);
+                                   double, double, const double *);
+
+// The rest of what a dive says about itself, in this order, NAN where the
+// computer gave nothing. reading.dart reads them by the same indices.
+enum {
+    EXTRA_OXYGEN,      // starting gas, fraction
+    EXTRA_HELIUM,      // starting gas, fraction
+    EXTRA_BEGIN_BAR,   // first tank
+    EXTRA_END_BAR,
+    EXTRA_VOLUME_L,    // water capacity
+    EXTRA_WORK_BAR,
+    EXTRA_SALT,        // 1 salt, 0 fresh
+    EXTRA_SURFACE_BAR, // atmospheric pressure at the surface
+    EXTRA_AIR_C,       // surface temperature
+    EXTRA_DECO,        // 1 when the computer called a decompression stop
+    EXTRA_LATITUDE,
+    EXTRA_LONGITUDE,
+    EXTRA_COUNT
+};
 
 typedef struct {
     pthread_mutex_t lock;
@@ -273,6 +291,13 @@ typedef struct {
     // refused for a bad depth still gives its temperatures.
     double depth_m, temp_sum, temp_min;
     unsigned int temp_count;
+    // The first gas the dive breathed, the first tank's pressures as sampled
+    // (some drivers give tank pressure only this way), a decompression stop
+    // called, and the first GPS fix.
+    unsigned int gasmix, pressure_tank;
+    int has_gasmix, has_pressure, deco, has_location;
+    double first_bar, last_bar;
+    dc_location_t location;
 } profile_t;
 
 static void sample(dc_sample_type_t type, const dc_sample_value_t *value, void *user) {
@@ -284,6 +309,25 @@ static void sample(dc_sample_type_t type, const dc_sample_value_t *value, void *
             p->temp_min = value->temperature;
         p->temp_sum += value->temperature;
         p->temp_count++;
+    }
+    if (type == DC_SAMPLE_GASMIX && !p->has_gasmix) {
+        p->gasmix = value->gasmix;
+        p->has_gasmix = 1;
+    }
+    if (type == DC_SAMPLE_PRESSURE && isfinite(value->pressure.value) &&
+        value->pressure.value > 0) {
+        if (!p->has_pressure) {
+            p->pressure_tank = value->pressure.tank;
+            p->first_bar = value->pressure.value;
+            p->has_pressure = 1;
+        }
+        if (value->pressure.tank == p->pressure_tank)
+            p->last_bar = value->pressure.value;
+    }
+    if (type == DC_SAMPLE_DECO && value->deco.type == DC_DECO_DECOSTOP) p->deco = 1;
+    if (type == DC_SAMPLE_LOCATION && !p->has_location) {
+        p->location = value->location;
+        p->has_location = 1;
     }
     if (p->invalid) return;
     if (type == DC_SAMPLE_TIME) {
@@ -313,6 +357,67 @@ static void sample(dc_sample_type_t type, const dc_sample_value_t *value, void *
     }
 }
 
+// The gas, tank, water, surface and position a scuba dive reports. Gas and
+// tank only on open circuit: a rebreather's mixes are diluent and oxygen,
+// not what the diver breathed. [out] arrives all NAN, from preview().
+static void extras(dc_parser_t *parser, dc_divemode_t mode, const profile_t *p,
+                   double *out) {
+    if (mode == DC_DIVEMODE_OC) {
+        unsigned int count = 0;
+        if (dc_parser_get_field(parser, DC_FIELD_GASMIX_COUNT, 0, &count) ==
+                DC_STATUS_SUCCESS && count) {
+            dc_gasmix_t mix = {0};
+            unsigned int index = p->has_gasmix && p->gasmix < count ? p->gasmix : 0;
+            if (dc_parser_get_field(parser, DC_FIELD_GASMIX, index, &mix) ==
+                    DC_STATUS_SUCCESS && mix.usage == DC_USAGE_NONE) {
+                out[EXTRA_OXYGEN] = mix.oxygen;
+                out[EXTRA_HELIUM] = mix.helium;
+            }
+        }
+        count = 0;
+        if (dc_parser_get_field(parser, DC_FIELD_TANK_COUNT, 0, &count) ==
+            DC_STATUS_SUCCESS) {
+            for (unsigned int i = 0; i < count; ++i) {
+                dc_tank_t tank = {0};
+                if (dc_parser_get_field(parser, DC_FIELD_TANK, i, &tank) !=
+                        DC_STATUS_SUCCESS ||
+                    tank.usage == DC_USAGE_OXYGEN || tank.usage == DC_USAGE_DILUENT)
+                    continue;
+                if (tank.beginpressure > 0) {
+                    out[EXTRA_BEGIN_BAR] = tank.beginpressure;
+                    out[EXTRA_END_BAR] = tank.endpressure;
+                }
+                if (tank.type != DC_TANKVOLUME_NONE && tank.volume > 0) {
+                    out[EXTRA_VOLUME_L] = tank.volume;
+                    out[EXTRA_WORK_BAR] = tank.workpressure;
+                }
+                break;
+            }
+        }
+        if (isnan(out[EXTRA_BEGIN_BAR]) && p->has_pressure) {
+            out[EXTRA_BEGIN_BAR] = p->first_bar;
+            out[EXTRA_END_BAR] = p->last_bar;
+        }
+    }
+    dc_salinity_t salinity = {0};
+    if (dc_parser_get_field(parser, DC_FIELD_SALINITY, 0, &salinity) ==
+        DC_STATUS_SUCCESS)
+        out[EXTRA_SALT] = salinity.type == DC_WATER_SALT;
+    double value = 0;
+    if (dc_parser_get_field(parser, DC_FIELD_ATMOSPHERIC, 0, &value) ==
+        DC_STATUS_SUCCESS)
+        out[EXTRA_SURFACE_BAR] = value;
+    value = 0;
+    if (dc_parser_get_field(parser, DC_FIELD_TEMPERATURE_SURFACE, 0, &value) ==
+        DC_STATUS_SUCCESS)
+        out[EXTRA_AIR_C] = value;
+    if (p->deco) out[EXTRA_DECO] = 1;
+    if (p->has_location) {
+        out[EXTRA_LATITUDE] = p->location.latitude;
+        out[EXTRA_LONGITUDE] = p->location.longitude;
+    }
+}
+
 static int preview(const unsigned char *data, unsigned int size,
                    const unsigned char *fingerprint, unsigned int length, void *user) {
     session_t *s = user;
@@ -327,6 +432,8 @@ static int preview(const unsigned char *data, unsigned int size,
     double depth = 0;
     profile_t profile = {.stride = 1};
     double water = NAN, coldest = NAN;
+    double extra[EXTRA_COUNT];
+    for (int i = 0; i < EXTRA_COUNT; ++i) extra[i] = NAN;
     dc_status_t rc = dc_parser_new(&parser, s->device, data, size);
     if (!rc) rc = dc_parser_get_datetime(parser, &date);
     if (!rc) rc = dc_parser_get_field(parser, DC_FIELD_DIVETIME, 0, &seconds);
@@ -335,7 +442,6 @@ static int preview(const unsigned char *data, unsigned int size,
         dc_status_t field = dc_parser_get_field(parser, DC_FIELD_DIVEMODE, 0, &mode);
         // A driver with no mode to report leaves it as scuba. Gauge mode is
         // the one left out: a depth timer, not a dive the logbook describes.
-        // Gas is not read at all: nothing about it is saved.
         if (field != DC_STATUS_UNSUPPORTED && (field || mode == DC_DIVEMODE_GAUGE))
             rc = DC_STATUS_UNSUPPORTED;
     }
@@ -353,6 +459,7 @@ static int preview(const unsigned char *data, unsigned int size,
             DC_STATUS_SUCCESS)
             coldest = minimum;
     }
+    if (!rc && parser) extras(parser, mode, &profile, extra);
     if (parser) dc_parser_destroy(parser);
     if (profile.count) {
         profile.pairs[profile.count * 2 - 2] = profile.last_time;
@@ -363,7 +470,7 @@ static int preview(const unsigned char *data, unsigned int size,
                           mode == DC_DIVEMODE_FREEDIVE};
     s->summary(fields, seconds, depth, s->serial, fingerprint,
                fingerprint && length <= 128 ? length : 0, profile.pairs, profile.count,
-               water, coldest);
+               water, coldest, extra);
     ++s->dives;
     return !s->limit || s->dives < s->limit;
 }

@@ -4,6 +4,7 @@ The [SCUBAzen](https://scubazenapp.com) dive log for iOS and Android downloads d
 
 | App version | libdivecomputer commit | Changes to libdivecomputer |
 | --- | --- | --- |
+| 2.1.1 | [`37e1d40`](https://github.com/libdivecomputer/libdivecomputer/tree/37e1d40462b03be7ef4309f4ed22493042d3f6a5) (December 17, 2026) | none |
 | 2.1.0 | [`37e1d40`](https://github.com/libdivecomputer/libdivecomputer/tree/37e1d40462b03be7ef4309f4ed22493042d3f6a5) (December 17, 2026) | none |
 
 Each app version has a matching tag here.
@@ -38,7 +39,7 @@ CC="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0" \
   sh build.sh divecomputer
 ```
 
-The Linux build of 2.1.0 was tested with GCC and Clang. The app itself is built with `hook/build.dart`.
+The Linux builds of 2.1.0 and 2.1.1 were tested with GCC and Clang. The app itself is built with `hook/build.dart`.
 
 ## Use a modified version in the app
 
